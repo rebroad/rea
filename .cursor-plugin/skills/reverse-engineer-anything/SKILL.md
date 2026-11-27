@@ -345,6 +345,14 @@ For editable Ghidra analysis that must survive a later agent process, select
 the [owned Program checkpoint workflow](references/native-and-artifacts.md#continue-editable-ghidra-analysis-across-processes)
 before making metadata edits. It is separate from Evidence/Unknown persistence.
 
+Before the first Ghidra call on a large native binary, check task-known or
+user-supplied persistent project paths for a project imported from that exact
+target. `binary_session` open=false reports no active target; it does not mean
+there is no saved Ghidra project. If a matching expanded project exists, follow
+[reuse caller-selected Ghidra analysis](references/native-and-artifacts.md#reuse-caller-selected-ghidra-analysis)
+before `open_binary`; this selects a fingerprint-bound read-only copy and avoids
+a second full import. Do not scan unrelated filesystem locations to find one.
+
 For a Ghidra startup timeout on a large native target, follow
 [deadline recovery](references/native-and-artifacts.md#ghidra-startup-deadline-recovery)
 before abandoning deep analysis or repeating the same cold import. The default
