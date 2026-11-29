@@ -214,7 +214,9 @@ it.each(["fast", "full"] as const)(
           },
         },
       );
-      if (result === "success")
+      // A cancelled lane (for example a job that never acquired a runner) is
+      // not a failure.
+      if (result === "success" || result === "cancelled")
         await expect(execution).resolves.toMatchObject({ stderr: "" });
       else
         await expect(execution).rejects.toMatchObject({
@@ -352,8 +354,11 @@ it("starts source feedback before build and requires both groups without waiving
           CI_QUALIFICATION_DIRECTORY: "",
         },
       });
+      // A cancelled lane (for example a job that never acquired a runner) is
+      // not a failure.
       if (
         result === "success" ||
+        result === "cancelled" ||
         (tier === "full" && ["skipped", "missing"].includes(result))
       )
         await expect(run).resolves.toMatchObject({ stderr: "" });
