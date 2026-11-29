@@ -1040,6 +1040,7 @@ it("fails fast only for ordinary PR matrices and rejects partial portable feedba
     static: { result: "success" },
     build: { result: "success" },
     test: { result: "success" },
+    "test-source": { result: "success" },
     "test-shard": { result: "cancelled" },
   };
   await expect(
