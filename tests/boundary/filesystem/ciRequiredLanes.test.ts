@@ -872,6 +872,10 @@ it("keeps fast feedback separate from complete qualification and release proof",
 });
 
 it.each([
+  ["true", "success", true],
+  ["true", "failure", false],
+  ["true", "cancelled", true],
+  ["true", "skipped", false],
   ["true", "missing", false],
   ["false", "skipped", true],
   ["false", "failure", false],
@@ -1023,6 +1027,37 @@ it("fails fast only for ordinary PR matrices and rejects partial portable feedba
       stderr: expect.stringContaining("test-shard"),
     });
   }
+  const cancelledNeeds: Record<string, unknown> = {
+    changes: {
+      result: "success",
+      outputs: {
+        ...Object.fromEntries(flags.map((flag) => [flag, "false"])),
+        tier: "fast",
+        test_mode: "full",
+        code: "true",
+      },
+    },
+    static: { result: "success" },
+    build: { result: "success" },
+    test: { result: "success" },
+    "test-shard": { result: "cancelled" },
+  };
+  await expect(
+    executeWorkflowFixture(
+      process.execPath,
+      [
+        fileURLToPath(
+          new URL("../../../scripts/ci/required.mjs", import.meta.url),
+        ),
+      ],
+      {
+        env: {
+          ...workflowFixtureEnvironment(),
+          CI_JOBS: JSON.stringify(cancelledNeeds),
+        },
+      },
+    ),
+  ).resolves.toMatchObject({ stderr: "" });
 });
 
 it("runs a selected PR subset in planner-owned groups and still gates it", async () => {
@@ -1109,6 +1144,9 @@ it("runs a selected PR subset in planner-owned groups and still gates it", async
         stderr: expect.stringContaining(name),
       },
     );
+  await expect(
+    gate({}, { ...ran, build: "cancelled" }),
+  ).resolves.toMatchObject({ stderr: "" });
   const broad = { ...ran, "test-source": "success", "test-shard": "skipped" };
   await expect(
     gate({ test_mode: "full" }, { ...broad, "test-shard-broad": "success" }),
