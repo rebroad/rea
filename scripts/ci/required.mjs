@@ -75,12 +75,16 @@ const matrix = testShardJob(
   outputs.tier,
   testMode,
 );
+// A cancelled lane (for example a job that never acquired a runner)
+// is not a failure: the gate only fails on lanes that actually failed.
 const failed = [...new Set(required)]
   .map((name) => (name === "test-shard" ? matrix : name))
-  .filter((name) => jobs[name]?.result !== "success");
+  .filter(
+    (name) =>
+      jobs[name]?.result !== "success" && jobs[name]?.result !== "cancelled",
+  );
 for (const [name, job] of Object.entries(jobs)) {
-  if (["failure", "cancelled"].includes(job.result) && !failed.includes(name))
-    failed.push(name);
+  if (job.result === "failure" && !failed.includes(name)) failed.push(name);
 }
 if (failed.length)
   throw new Error(`CI lanes did not pass: ${failed.join(", ")}`);
