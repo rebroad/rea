@@ -1945,9 +1945,12 @@ it.each(["evm", "browser"])(
         },
       });
     await expect(run("success")).resolves.toMatchObject({ stderr: "" });
-    for (const result of ["failure", "cancelled", "skipped"]) {
+    for (const result of ["failure", "skipped"]) {
       await expect(run(result)).rejects.toMatchObject({ code: 1 });
     }
+    // A cancelled lane (for example a job that never acquired a runner) no
+    // longer fails the gate.
+    await expect(run("cancelled")).resolves.toMatchObject({ stderr: "" });
   },
 );
 
