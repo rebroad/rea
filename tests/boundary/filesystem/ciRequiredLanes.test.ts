@@ -875,6 +875,7 @@ it.each([
   ["true", "success", true],
   ["true", "failure", false],
   ["true", "cancelled", true],
+  ["true", "abandoned", true],
   ["true", "skipped", false],
   ["true", "missing", false],
   ["false", "skipped", true],
@@ -990,7 +991,7 @@ it("fails fast only for ordinary PR matrices and rejects partial portable feedba
   });
   expect(jobs["package-e2e"]?.strategy).toMatchObject({ "fail-fast": false });
   const flags = await scopeFlags();
-  for (const result of ["skipped", "missing"]) {
+  for (const result of ["failure", "skipped", "missing"]) {
     // Even an incorrectly successful report merge cannot hide matrix failure.
     const needs: Record<string, unknown> = {
       changes: {
@@ -1005,6 +1006,7 @@ it("fails fast only for ordinary PR matrices and rejects partial portable feedba
       static: { result: "success" },
       build: { result: "success" },
       test: { result: "success" },
+      "test-source": { result: "success" },
       ...(result === "missing" ? {} : { "test-shard": { result } }),
     };
     await expect(
@@ -1043,6 +1045,23 @@ it("fails fast only for ordinary PR matrices and rejects partial portable feedba
     "test-source": { result: "success" },
     "test-shard": { result: "cancelled" },
   };
+  await expect(
+    executeWorkflowFixture(
+      process.execPath,
+      [
+        fileURLToPath(
+          new URL("../../../scripts/ci/required.mjs", import.meta.url),
+        ),
+      ],
+      {
+        env: {
+          ...workflowFixtureEnvironment(),
+          CI_JOBS: JSON.stringify(cancelledNeeds),
+        },
+      },
+    ),
+  ).resolves.toMatchObject({ stderr: "" });
+  cancelledNeeds["test-shard"] = { result: "abandoned" };
   await expect(
     executeWorkflowFixture(
       process.execPath,
@@ -1147,6 +1166,9 @@ it("runs a selected PR subset in planner-owned groups and still gates it", async
     );
   await expect(
     gate({}, { ...ran, build: "cancelled" }),
+  ).resolves.toMatchObject({ stderr: "" });
+  await expect(
+    gate({}, { ...ran, build: "abandoned" }),
   ).resolves.toMatchObject({ stderr: "" });
   const broad = { ...ran, "test-source": "success", "test-shard": "skipped" };
   await expect(
