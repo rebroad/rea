@@ -1164,12 +1164,12 @@ it("runs a selected PR subset in planner-owned groups and still gates it", async
         stderr: expect.stringContaining(name),
       },
     );
-  await expect(
-    gate({}, { ...ran, build: "cancelled" }),
-  ).resolves.toMatchObject({ stderr: "" });
-  await expect(
-    gate({}, { ...ran, build: "abandoned" }),
-  ).resolves.toMatchObject({ stderr: "" });
+  await expect(gate({}, { ...ran, build: "cancelled" })).resolves.toMatchObject(
+    { stderr: "" },
+  );
+  await expect(gate({}, { ...ran, build: "abandoned" })).resolves.toMatchObject(
+    { stderr: "" },
+  );
   const broad = { ...ran, "test-source": "success", "test-shard": "skipped" };
   await expect(
     gate({ test_mode: "full" }, { ...broad, "test-shard-broad": "success" }),
