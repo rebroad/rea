@@ -168,8 +168,10 @@ type OwnedTreeFrame =
 /**
  * Seal a freshly parsed, exclusively owned JSON tree. Its parser has removed
  * aliases, accessors and hidden properties; existing sealed subtrees may be shared.
- * Completed objects are remembered only for this call, so a subtree shared
- * along several paths is sealed once instead of once per path.
+ * A subtree sealed by this call is frozen, so a second path recognizes it by
+ * its frozen state instead of a retained set: only the active ancestry is
+ * remembered, never the completed rows. The root is always traversed, so an
+ * already-frozen tree passed in is still fully checked.
  * Unlike general graph sealing, failure can leave this provisional tree frozen.
  */
 export const freezeOwnedJsonTreeSnapshot = <T extends JsonValue>(
@@ -177,11 +179,8 @@ export const freezeOwnedJsonTreeSnapshot = <T extends JsonValue>(
 ): T => {
   const frames: OwnedTreeFrame[] = [];
   const ancestors = new Set<object>();
-  const completed = new Set<object>();
   const enter = (item: unknown): void => {
     if (isImmutableJsonSnapshot(item)) return;
-    if (typeof item === "object" && item !== null && completed.has(item))
-      return;
     if (typeof item !== "object" || item === null)
       throw new TypeError("Immutable JSON snapshots require JSON values");
     if (isProxy(item))
@@ -194,6 +193,10 @@ export const freezeOwnedJsonTreeSnapshot = <T extends JsonValue>(
     const prototype: unknown = Object.getPrototypeOf(item);
     if (!isArray && prototype !== Object.prototype && prototype !== null)
       throw new TypeError("Immutable JSON snapshots require ordinary objects");
+    // Sealed by this call: frozen state marks a completed subtree, so a
+    // second path skips it without retaining completed rows. The root is
+    // always traversed, so an already-frozen tree passed in is still checked.
+    if (item !== value && Object.isFrozen(item)) return;
     ancestors.add(item);
     if (isArray) frames.push({ kind: "array", value: item, index: 0 });
     else
@@ -220,7 +223,6 @@ export const freezeOwnedJsonTreeSnapshot = <T extends JsonValue>(
       } else {
         Object.freeze(frame.value);
         ancestors.delete(frame.value);
-        completed.add(frame.value);
         frames.pop();
       }
     } else if (frame.index < frame.keys.length) {
@@ -235,7 +237,6 @@ export const freezeOwnedJsonTreeSnapshot = <T extends JsonValue>(
     } else {
       Object.freeze(frame.value);
       ancestors.delete(frame.value);
-      completed.add(frame.value);
       frames.pop();
     }
   }
