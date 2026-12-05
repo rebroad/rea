@@ -84,7 +84,7 @@ const failed = [...new Set(required)]
       jobs[name]?.result !== "success" &&
       jobs[name]?.result !== "cancelled" &&
       jobs[name]?.result !== "abandoned",
-);
+  );
 for (const [name, job] of Object.entries(jobs)) {
   if (job.result === "failure" && !failed.includes(name)) failed.push(name);
 }
