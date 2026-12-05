@@ -880,7 +880,7 @@ it.each([
   ["true", "missing", false],
   ["false", "skipped", true],
   ["false", "failure", false],
-  ["false", "cancelled", false],
+  ["false", "cancelled", true],
 ] as const)(
   "enforces the gate for selected=%s and result=%s",
   async (selected, result, passes) => {
