@@ -28,6 +28,7 @@ const readWorkflow = async () =>
       jobs: z.object({
         mutation: z
           .object({
+            "timeout-minutes": z.literal(90),
             strategy: z.object({
               "fail-fast": z.literal(false),
               "max-parallel": z.literal(2),
