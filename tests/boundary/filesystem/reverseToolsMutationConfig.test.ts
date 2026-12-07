@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { readFile, writeFile } from "node:fs/promises";
+import { join, matchesGlob, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vitest";
@@ -56,6 +56,50 @@ describe("reverse-tools mutation configuration", () => {
       expect(config.reporters).toEqual(
         expect.arrayContaining(["json", "html"]),
       );
+  });
+
+  it("includes every mutation target in the TypeScript checker project", async () => {
+    const result = runNode(
+      `const [mainUrl, semanticsUrl] = process.argv.slice(1);
+       const main = await import(mainUrl);
+       const semantics = await import(semanticsUrl);
+       process.stdout.write(JSON.stringify([main.default, semantics.default].map(config => ({
+         tsconfigFile: config.tsconfigFile,
+         mutate: config.mutate,
+       }))));`,
+      pathToFileURL(join(root, "stryker.config.mjs")).href,
+      pathToFileURL(join(root, "stryker.semantics.config.mjs")).href,
+    );
+    const configs = z
+      .array(
+        z.object({
+          tsconfigFile: z.string(),
+          mutate: z.array(z.string()),
+        }),
+      )
+      .length(2)
+      .parse(JSON.parse(result));
+    // The TypeScript checker only registers watchers for files in its
+    // tsconfig project and throws on a mutation target outside it, so every
+    // target must be covered by the checker tsconfig's include list.
+    const missing: string[] = [];
+    for (const config of configs) {
+      const tsconfig = z
+        .object({ include: z.array(z.string()) })
+        .parse(
+          JSON.parse(await readFile(join(root, config.tsconfigFile), "utf8")),
+        );
+      for (const entry of config.mutate) {
+        if (entry.startsWith("!")) continue;
+        const target = entry.replace(/:\d+-\d+$/u, "");
+        const included = tsconfig.include.some(
+          (pattern) => pattern === target || matchesGlob(target, pattern),
+        );
+        if (!included)
+          missing.push(`${config.tsconfigFile} does not include ${target}`);
+      }
+    }
+    expect(missing).toEqual([]);
   });
 
   it("fails closed when an owned mutation method is missing", async () => {
