@@ -77,14 +77,58 @@ const matrix = testShardJob(
 );
 // Cancelled or abandoned lanes may never have acquired a runner, so only
 // actual failures fail the gate.
+//
+// The macOS arm64 lanes run under continue-on-error so a runner-acquisition
+// cancellation cannot fail the whole run; their real outcomes arrive through
+// job outputs and one retry job instead. A lane that acquired a runner and
+// did not pass fails the gate; a lane that never acquired one is judged by
+// its retry, whose own cancellation stays tolerated like any other lane.
+const arm64LanePassed = (name) => {
+  if (name === "apple-artifacts") {
+    const retry = jobs["apple-artifacts-retry"];
+    if (!retry) return undefined;
+    const original = jobs[name];
+    if (original?.outputs?.lane_passed === "true") return true;
+    if (original?.outputs?.acquired === "true") return false;
+    if (retry.outputs?.lane_passed === "true") return true;
+    if (retry.result === "cancelled" || retry.result === "abandoned")
+      return true;
+    if (retry.result === "failure") return false;
+    // No acquisition evidence: fixtures and pre-retry workflows report only
+    // job results, so a successful original lane still satisfies the gate.
+    return original?.result === "success";
+  }
+  if (name === "package-e2e") {
+    const check = jobs["package-darwin-arm64-check"];
+    if (!check) return undefined;
+    if (jobs[name]?.result === "failure") return false;
+    const retry = jobs["package-darwin-arm64-retry"];
+    if (check.outputs?.lane_passed === "true") return true;
+    if (check.outputs?.acquired === "true") return false;
+    if (retry?.outputs?.lane_passed === "true") return true;
+    if (
+      retry?.result === "cancelled" ||
+      retry?.result === "abandoned" ||
+      check.result === "cancelled" ||
+      check.result === "abandoned"
+    )
+      return true;
+    if (retry?.result === "failure") return false;
+    return jobs[name]?.result === "success";
+  }
+  return undefined;
+};
 const failed = [...new Set(required)]
   .map((name) => (name === "test-shard" ? matrix : name))
-  .filter(
-    (name) =>
+  .filter((name) => {
+    const arm64 = arm64LanePassed(name);
+    if (arm64 !== undefined) return !arm64;
+    return (
       jobs[name]?.result !== "success" &&
       jobs[name]?.result !== "cancelled" &&
-      jobs[name]?.result !== "abandoned",
-  );
+      jobs[name]?.result !== "abandoned"
+    );
+  });
 for (const [name, job] of Object.entries(jobs)) {
   if (job.result === "failure" && !failed.includes(name)) failed.push(name);
 }
