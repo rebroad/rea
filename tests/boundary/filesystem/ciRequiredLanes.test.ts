@@ -476,12 +476,27 @@ it("holds broad PR shards and native checks behind static validation", async () 
     "docs",
     "required",
   ]);
+  // The macOS arm64 outcome/retry jobs must run after a cancelled lane, so
+  // they guard on !cancelled() instead: a superseded run still releases its
+  // slot, but a lane that never acquired a runner reaches its retry.
+  const arm64OutcomeJobs = new Set([
+    "package-darwin-arm64-check",
+    "package-darwin-arm64-retry",
+    "apple-artifacts-retry",
+  ]);
   for (const [name, job] of Object.entries(jobs)) {
     if (earlyJobs.has(name)) continue;
     expect(job.needs, `${name} must wait for static validation`).toContain(
       "static",
     );
-    expect(job.if).not.toMatch(/always\(|cancelled\(/u);
+    if (arm64OutcomeJobs.has(name)) {
+      expect(job.if, `${name} must release superseded runs`).toContain(
+        "!cancelled()",
+      );
+      expect(job.if).not.toMatch(/always\(/u);
+    } else {
+      expect(job.if).not.toMatch(/always\(|cancelled\(/u);
+    }
   }
   expect(jobs["test-shard"]?.needs).not.toContain("static");
   const stepRuns = z.array(z.object({ run: z.string().optional() }));
@@ -981,6 +996,152 @@ it("rejects incomplete or malformed classification even when available jobs succ
       stderr: expect.stringContaining("scope outputs: sqlite"),
     });
   }
+});
+
+it("judges macOS arm64 lanes by acquisition and retry outcomes", async () => {
+  const { needs } = await requiredNeeds();
+  const flags = await scopeFlags();
+  const run = async (
+    scope: string,
+    overrides: Record<
+      string,
+      { result: string; outputs?: Record<string, string> }
+    >,
+  ) => {
+    const jobs: Record<
+      string,
+      { result: string; outputs?: Record<string, string> }
+    > = Object.fromEntries(needs.map((name) => [name, { result: "success" }]));
+    jobs.changes = {
+      result: "success",
+      outputs: {
+        ...Object.fromEntries(flags.map((flag) => [flag, "false"])),
+        tier: "fast",
+        test_mode: "full",
+        [scope]: "true",
+      },
+    };
+    Object.assign(jobs, overrides);
+    return executeWorkflowFixture(
+      process.execPath,
+      [
+        fileURLToPath(
+          new URL("../../../scripts/ci/required.mjs", import.meta.url),
+        ),
+      ],
+      {
+        env: { ...workflowFixtureEnvironment(), CI_JOBS: JSON.stringify(jobs) },
+      },
+    );
+  };
+  // The Apple lane acquired a runner and passed.
+  await expect(
+    run("apple", {
+      "apple-artifacts": {
+        result: "success",
+        outputs: { acquired: "true", lane_passed: "true" },
+      },
+      "apple-artifacts-retry": { result: "skipped" },
+    }),
+  ).resolves.toMatchObject({ stderr: "" });
+  // The Apple lane acquired a runner and failed: continue-on-error must not
+  // mask a real failure, and no retry runs.
+  await expect(
+    run("apple", {
+      "apple-artifacts": {
+        result: "success",
+        outputs: { acquired: "true" },
+      },
+      "apple-artifacts-retry": { result: "skipped" },
+    }),
+  ).rejects.toMatchObject({
+    code: 1,
+    stderr: expect.stringContaining("apple-artifacts"),
+  });
+  // The Apple lane never acquired a runner; the retry decides.
+  await expect(
+    run("apple", {
+      "apple-artifacts": { result: "cancelled", outputs: {} },
+      "apple-artifacts-retry": {
+        result: "success",
+        outputs: { lane_passed: "true" },
+      },
+    }),
+  ).resolves.toMatchObject({ stderr: "" });
+  await expect(
+    run("apple", {
+      "apple-artifacts": { result: "success", outputs: {} },
+      "apple-artifacts-retry": { result: "failure" },
+    }),
+  ).rejects.toMatchObject({
+    code: 1,
+    stderr: expect.stringContaining("apple-artifacts"),
+  });
+  await expect(
+    run("apple", {
+      "apple-artifacts": { result: "success", outputs: {} },
+      "apple-artifacts-retry": { result: "cancelled" },
+    }),
+  ).resolves.toMatchObject({ stderr: "" });
+  // The darwin arm64 package leg acquired a runner and passed.
+  await expect(
+    run("runtime", {
+      "package-darwin-arm64-check": {
+        result: "success",
+        outputs: { acquired: "true", lane_passed: "true" },
+      },
+      "package-darwin-arm64-retry": { result: "skipped" },
+    }),
+  ).resolves.toMatchObject({ stderr: "" });
+  // The darwin arm64 package leg acquired a runner and failed.
+  await expect(
+    run("runtime", {
+      "package-darwin-arm64-check": {
+        result: "success",
+        outputs: { acquired: "true", lane_passed: "false" },
+      },
+      "package-darwin-arm64-retry": { result: "skipped" },
+    }),
+  ).rejects.toMatchObject({
+    code: 1,
+    stderr: expect.stringContaining("package-e2e"),
+  });
+  // The darwin arm64 package leg never acquired a runner; the retry decides.
+  await expect(
+    run("runtime", {
+      "package-darwin-arm64-check": {
+        result: "success",
+        outputs: { acquired: "false", lane_passed: "false" },
+      },
+      "package-darwin-arm64-retry": {
+        result: "success",
+        outputs: { lane_passed: "true" },
+      },
+    }),
+  ).resolves.toMatchObject({ stderr: "" });
+  await expect(
+    run("runtime", {
+      "package-darwin-arm64-check": {
+        result: "success",
+        outputs: { acquired: "false", lane_passed: "false" },
+      },
+      "package-darwin-arm64-retry": { result: "cancelled" },
+    }),
+  ).resolves.toMatchObject({ stderr: "" });
+  // A failure in another package matrix leg still fails the lane.
+  await expect(
+    run("runtime", {
+      "package-e2e": { result: "failure" },
+      "package-darwin-arm64-check": {
+        result: "success",
+        outputs: { acquired: "true", lane_passed: "true" },
+      },
+      "package-darwin-arm64-retry": { result: "skipped" },
+    }),
+  ).rejects.toMatchObject({
+    code: 1,
+    stderr: expect.stringContaining("package-e2e"),
+  });
 });
 
 it("fails fast only for ordinary PR matrices and rejects partial portable feedback", async () => {
