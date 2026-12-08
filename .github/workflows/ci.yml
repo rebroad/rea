@@ -897,11 +897,28 @@ jobs:
       max-parallel: 4
       matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
+    # The macOS arm64 leg must not fail the run when GitHub cannot supply a
+    # runner; its real outcome is reported through marker artifacts and the
+    # darwin arm64 check/retry jobs below.
+    continue-on-error: ${{ matrix.os == 'macos-15' }}
     timeout-minutes: 20
     env:
       NODE_OPTIONS: "--max-old-space-size=1024"
       UV_THREADPOOL_SIZE: "2"
     steps:
+      - name: Mark darwin arm64 runner acquired
+        if: matrix.os == 'macos-15'
+        run: |
+          mkdir -p .cache/lane-markers
+          echo acquired > .cache/lane-markers/acquired.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.os == 'macos-15'
+        with:
+          name: package-darwin-arm64-acquired
+          path: .cache/lane-markers/acquired.txt
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -960,16 +977,119 @@ jobs:
           overwrite: true
           retention-days: 7
 
+      - name: Mark darwin arm64 package baseline passed
+        if: success() && matrix.os == 'macos-15'
+        run: |
+          mkdir -p .cache/lane-markers
+          echo passed > .cache/lane-markers/passed.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success() && matrix.os == 'macos-15'
+        with:
+          name: package-darwin-arm64-passed
+          path: .cache/lane-markers/passed.txt
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  package-darwin-arm64-check:
+    name: Darwin arm64 package baseline outcome
+    needs: [changes, static, package-e2e]
+    if: ${{ !cancelled() && needs.changes.outputs.runtime == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      acquired: ${{ steps.outcome.outputs.acquired }}
+      lane_passed: ${{ steps.outcome.outputs.lane_passed }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        id: acquired
+        continue-on-error: true
+        with:
+          name: package-darwin-arm64-acquired
+          path: .cache/lane-markers/acquired
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        id: passed
+        continue-on-error: true
+        with:
+          name: package-darwin-arm64-passed
+          path: .cache/lane-markers/passed
+      - id: outcome
+        run: |
+          echo "acquired=${{ steps.acquired.outcome == 'success' }}" >> "$GITHUB_OUTPUT"
+          echo "lane_passed=${{ steps.passed.outcome == 'success' }}" >> "$GITHUB_OUTPUT"
+
+  package-darwin-arm64-retry:
+    name: Native package baseline retry (darwin arm64)
+    needs:
+      [changes, static, build, windows-native-build, package-darwin-arm64-check]
+    # One fresh attempt when the arm64 leg never acquired a runner. A leg
+    # that ran and failed is a real failure and does not retry.
+    if: ${{ !cancelled() && needs.changes.outputs.runtime == 'true' && needs.package-darwin-arm64-check.outputs.acquired != 'true' }}
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      NODE_OPTIONS: "--max-old-space-size=1024"
+      UV_THREADPOOL_SIZE: "2"
+    outputs:
+      lane_passed: ${{ steps.passed.outputs.lane_passed }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          package-manager-cache: false
+          node-version-file: .nvmrc
+      - name: Cache npm package downloads
+        id: npm-cache
+        uses: ./.github/actions/npm-cache
+      - name: Verify native runtime identity
+        env:
+          EXPECTED_CI_PLATFORM: darwin
+          EXPECTED_CI_ARCHITECTURE: arm64
+        run: >-
+          node -e "const assert = require('node:assert/strict');
+          assert.equal(process.platform, process.env.EXPECTED_CI_PLATFORM);
+          assert.equal(process.arch, process.env.EXPECTED_CI_ARCHITECTURE);
+          console.log(JSON.stringify({ platform: process.platform, architecture: process.arch, node: process.version }));"
+      - run: npm ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rea-build-cache
+          path: .turbo/cache/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-native-controls
+          path: native/windows/build/
+      - run: npm run verify:windows-native:artifact
+      - name: Verify NativeAOT diagnostic applicability on this host
+        run: npm run test:focused -- tests/evaluation/package/nativeAotDiagnostics.test.ts
+      - run: npm run verify:package
+        env:
+          npm_config_cache: ${{ steps.npm-cache.outputs.path }}
+      - name: Verify real Node Inspector discovery and observation
+        timeout-minutes: 10
+        run: npm run verify:inspector
+      - id: passed
+        if: success()
+        run: echo "lane_passed=true" >> "$GITHUB_OUTPUT"
+
   apple-artifacts:
     name: Real Apple artifact CLI/MCP E2E
     needs: [changes, static, build]
     if: needs.changes.outputs.apple == 'true'
     runs-on: macos-15
+    # A runner-acquisition cancellation must not fail the run; the real
+    # outcome is reported through these outputs and the retry job below.
+    continue-on-error: true
+    outputs:
+      acquired: ${{ steps.acquired.outputs.acquired }}
+      lane_passed: ${{ steps.passed.outputs.lane_passed }}
     # Passing runs took 10-15 minutes on macOS runners of varying speed before
     # the discovered macOS-gated tests added about 7.5 minutes; a 15-minute
     # budget cancelled about a third of runs. Keep a hang bounded.
     timeout-minutes: 35
     steps:
+      - id: acquired
+        run: echo "acquired=true" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -1016,6 +1136,68 @@ jobs:
         run: |
           tests="$(node scripts/ci/darwin-gated-tests.mjs)"
           npm run test:focused -- $tests
+
+      - id: passed
+        if: success()
+        run: echo "lane_passed=true" >> "$GITHUB_OUTPUT"
+
+  apple-artifacts-retry:
+    name: Real Apple artifact CLI/MCP E2E (retry)
+    needs: [changes, static, build, apple-artifacts]
+    # One fresh attempt when the first never acquired a runner. A lane that
+    # ran and failed is a real failure and does not retry.
+    if: ${{ !cancelled() && needs.changes.outputs.apple == 'true' && needs.apple-artifacts.outputs.acquired != 'true' }}
+    runs-on: macos-15
+    timeout-minutes: 35
+    outputs:
+      lane_passed: ${{ steps.passed.outputs.lane_passed }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          package-manager-cache: false
+          node-version-file: .nvmrc
+      - name: Cache npm package downloads
+        id: npm-cache
+        uses: ./.github/actions/npm-cache
+      - run: npm ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rea-build-cache
+          path: .turbo/cache/
+      - name: Verify Apple artifact formats and metadata
+        env:
+          REA_ARTIFACT_NODE_COMPILE_CACHE: ${{ runner.temp }}/rea-artifact-node-cache
+        run: |
+          npm run build:cached
+          node scripts/verify/apple/keyed-archive.mjs
+          node scripts/verify/apple/asset-catalog.mjs
+          node scripts/verify/apple/macos-bundle.mjs
+          node scripts/verify/apple/legacy-simulator.mjs
+          node scripts/verify/apple/dispatch.mjs
+          node scripts/verify/apple/interface-builder.mjs
+      - name: Run native Apple, iNES, and process boundary regressions
+        run: >-
+          npm run test:focused --
+          tests/acceptance/inesContainer.test.ts
+          tests/boundary/filesystem/inesArtifact.test.ts
+          tests/boundary/filesystem/inesCancellation.test.ts
+          tests/boundary/providers/hopper/bridgeBootstrapCleanup.test.ts
+          tests/boundary/providers/hopper/bridgeTargetLease.integration.test.ts
+          tests/boundary/filesystem/installScript.test.ts
+          tests/boundary/mcp/nativeSignatureTargetBindingMcp.test.ts
+          src/process/capture/FilesystemSnapshot.test.ts
+          tests/process-global/filesystemSnapshotFallbackCancellation.test.ts
+          tests/boundary/process/directAnalysisSignals.test.ts
+          tests/boundary/process/processCaptureLifecycle.test.ts
+          tests/boundary/mcp/sessionMcp.test.ts
+      - name: Run every macOS-gated test
+        run: |
+          tests="$(node scripts/ci/darwin-gated-tests.mjs)"
+          npm run test:focused -- $tests
+      - id: passed
+        if: success()
+        run: echo "lane_passed=true" >> "$GITHUB_OUTPUT"
 
   reconstruction-readiness:
     name: Reconstruction readiness
@@ -1444,7 +1626,10 @@ jobs:
         conformance-fixtures,
         windows-native-build,
         package-e2e,
+        package-darwin-arm64-check,
+        package-darwin-arm64-retry,
         apple-artifacts,
+        apple-artifacts-retry,
         reconstruction-readiness,
         windows-curated,
         docs,
