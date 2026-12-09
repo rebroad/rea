@@ -693,8 +693,18 @@ it("binds provider build reuse to the current run while keeping standalone dispa
   expect(cacheOutput.startsWith("${{ ") && cacheOutput.endsWith(" }}")).toBe(
     true,
   );
-  expect(new Set(cacheOutput.slice(4, -3).split(/\s*\|\|\s*/u))).toEqual(
-    new Set(cacheConditions),
+  // A consumer may gate on more than its scope output (the arm64 retry jobs
+  // also require the first lane to have missed its runner), so compare the
+  // scope atoms rather than whole condition strings: build_cache must be true
+  // whenever any consumer can run, and list no scope without a consumer.
+  const scopeAtoms = (condition: string) =>
+    [...condition.matchAll(/steps\.plan\.outputs\.(\w+) == 'true'/gu)].map(
+      (match) => match[1],
+    );
+  for (const condition of cacheConditions)
+    expect(scopeAtoms(condition).length).toBeGreaterThan(0);
+  expect(new Set(scopeAtoms(cacheOutput.slice(4, -3)))).toEqual(
+    new Set(cacheConditions.flatMap(scopeAtoms)),
   );
   expect(jobs.build?.if).toBe(
     "needs.changes.outputs.code == 'true' || needs.changes.outputs.build_cache == 'true'",
